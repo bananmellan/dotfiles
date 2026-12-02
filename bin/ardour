@@ -9,13 +9,25 @@ set -x PODG_VOLUMES "musik-.local=.local,musik-.cache=.cache,musik-.config=.conf
 # Set mapdirs
 set -x PODG_MAPDIRS "Hämtningar,Dokument,Musik"
 
+# Extract podg flags from arguments
+set -l extra_flags
+set -l remaining_args
+for arg in $argv
+    if string match -q -- $arg --rebuild --verbose --audio
+        set -a extra_flags $arg
+    else
+        set -a remaining_args $arg
+    end
+end
+
 podg \
     --audio \
     --name ardour \
     --rm \
+    $extra_flags \
     localhost/musik:ardour \
-    (if test -n "$argv"
-        printf -- %argv
+    (if test -n "$remaining_args"
+        printf -- %remaining_args
     else
         printf ardour9
     end)

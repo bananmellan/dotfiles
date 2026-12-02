@@ -9,6 +9,8 @@ Features:
 - Volume mapping support via PODG_VOLUMES environment variable
 - Mapdirs support via PODG_MAPDIRS environment variable
 - Common configurations via flags (--audio)
+- Force rebuild with --rebuild flag (removes image then rebuilds with cache)
+- Full no-cache rebuild with PODG_BUILD_NO_CACHE=1 (rebuilds everything from scratch)
 """
 
 import os
@@ -135,7 +137,7 @@ def image_exists(image: str) -> bool:
         return False
 
 
-def build_image(image: str, context: dict) -> bool:
+def build_image(image: str, context: dict, no_cache: bool = False) -> bool:
     build_file = os.environ.get("PODG_BUILD_FILE")
     build_target = os.environ.get("PODG_BUILD_TARGET")
 
@@ -154,6 +156,12 @@ def build_image(image: str, context: dict) -> bool:
         return False
 
     build_cmd = ["podman", "build"]
+
+    # Add --no-cache if requested via environment variable
+    # Note: --rebuild removes the image and rebuilds with cache, --no-cache rebuilds everything
+    if no_cache or os.environ.get("PODG_BUILD_NO_CACHE", "").lower() in ("1", "true", "yes"):
+        build_cmd.append("--no-cache")
+        print(f"Building with --no-cache for {image}", file=sys.stderr)
 
     if build_target:
         build_cmd.extend(["--target", build_target])
@@ -210,7 +218,19 @@ def build_image(image: str, context: dict) -> bool:
         return False
 
 
-def ensure_image(image: str, context: dict) -> bool:
+def ensure_image(image: str, context: dict, force_rebuild: bool = False) -> bool:
+    if force_rebuild:
+        print(f"Force rebuilding image {image}...", file=sys.stderr)
+        # Remove the image first, then build it fresh (with cache)
+        try:
+            subprocess.run(
+                ["podman", "image", "rm", "-f", image],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+            pass  # Image might not exist, that's ok
     if image_exists(image):
         return True
     return build_image(image, context)
@@ -340,6 +360,7 @@ def main():
     image = None
     use_audio = False
     verbose = False
+    force_rebuild = False
     passthrough_args = []
 
     # Podman run flags that take a value
@@ -353,6 +374,9 @@ def main():
             i += 1
         elif arg == "--verbose":
             verbose = True
+            i += 1
+        elif arg == "--rebuild":
+            force_rebuild = True
             i += 1
         elif arg in flags_with_value and "=" not in arg:
             # Flag that takes a separate value
@@ -375,7 +399,7 @@ def main():
 
     # If we found an image, ensure it exists
     if image and not image.startswith("-"):
-        if not ensure_image(image, context):
+        if not ensure_image(image, context, force_rebuild):
             print(f"Error: Failed to ensure image {image} exists", file=sys.stderr)
             sys.exit(1)
 
@@ -456,6 +480,7 @@ def main():
             "--volume=/etc/hostname:/etc/hostname:ro",
             "--volume=/etc/machine-id:/etc/machine-id:ro",
             "--volume=/var/lib/dbus/machine-id:/var/lib/dbus/machine-id:ro",
+            f"--volume={xrd}:{xrd}:rw",
             "--env=GDK_BACKEND=x11",
             "--env=LANG=sv_SE.UTF-8",
             "--env=PIPEWIRE_LATENCY=128/44100",
@@ -482,14 +507,13 @@ def main():
             if env_pair and "=" in env_pair:
                 podman_args.append(f"--env={env_pair}")
 
-    # Wayland
+    # Wayland (socket volume skipped when --audio mounts the whole XDG_RUNTIME_DIR)
     if wayland_display:
         wayland_socket = f"{xrd}/{wayland_display}"
         if is_socket(wayland_socket):
-            podman_args.extend([
-                f"--env=WAYLAND_DISPLAY={wayland_display}",
-                f"--volume={wayland_socket}:{wayland_socket}:rw",
-            ])
+            podman_args.append(f"--env=WAYLAND_DISPLAY={wayland_display}")
+            if not use_audio:
+                podman_args.append(f"--volume={wayland_socket}:{wayland_socket}:rw")
 
     # X11
     if display and xauthority and os.access(xauthority, os.R_OK) and os.path.isdir("/tmp/.X11-unix"):
@@ -500,13 +524,14 @@ def main():
             "--volume=/tmp/.X11-unix:/tmp/.X11-unix:rw",
         ])
 
-    # PipeWire
-    pipewire_socket = f"{xrd}/{pipewire_remote}"
-    if is_socket(pipewire_socket):
-        podman_args.extend([
-            f"--env=PIPEWIRE_REMOTE={pipewire_remote}",
-            f"--volume={pipewire_socket}:{pipewire_socket}:rw",
-        ])
+    # PipeWire (skipped when --audio mounts the whole XDG_RUNTIME_DIR)
+    if not use_audio:
+        pipewire_socket = f"{xrd}/{pipewire_remote}"
+        if is_socket(pipewire_socket):
+            podman_args.extend([
+                f"--env=PIPEWIRE_REMOTE={pipewire_remote}",
+                f"--volume={pipewire_socket}:{pipewire_socket}:rw",
+            ])
 
     # Expand specifiers
     podman_args = [expand_specifiers(arg, context) for arg in podman_args]

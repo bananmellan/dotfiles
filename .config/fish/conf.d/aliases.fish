@@ -155,6 +155,7 @@ if status --is-interactive
             alias sys="systemctl daemon-reload && systemctl start -v"
             alias syo="systemctl daemon-reload && systemctl stop -v"
             alias syi="systemctl daemon-reload && systemctl stop -v"
+            alias jo="journalctl --user"
         else
             alias sy="systemctl --user daemon-reload && systemctl --user"
             alias syr="systemctl --user daemon-reload && systemctl --user restart -v"
@@ -207,7 +208,7 @@ if [ $TERMUX_VERSION ]
 # ----------------------------------------------------------------------------
 # Fedora Silverblue (system extensions)
 # ----------------------------------------------------------------------------
-else if uname -r | grep -q secureblue && exists systemd-sysext
+else if uname -r | grep -q secureblue && exists systemd-sysext && not [ $container ]
     function __sysext_validate
         set SYSEXT $argv[1]
         if not string match -r -- '^[A-Za-z0-9._-]+$' "$SYSEXT" > /dev/null

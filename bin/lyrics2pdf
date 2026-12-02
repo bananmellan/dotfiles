@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""lyrics2pdf.py - export an org lyrics file to a one-page A4 PDF.
+
+Monospace via LuaLaTeX + fontspec, auto-picking the first font that is
+actually installed from a candidate list. The title from #+title: goes
+on top, 1.4x body size, and names the output file. Text is centered.
+Every source line is boxed with \\mbox so it can never be wrapped or
+hyphenated. Sections, delimited by [Verse]/[Chorus]/... markers, are
+unbreakable: in two-column mode a whole section stays in one column,
+never splitting even across blank lines inside it. Section markers
+are faded to gray. COMMENT subtrees are skipped. The largest font
+that fits on one page with all lines intact wins. Tries, per size:
+portrait 1-col, landscape 1-col, portrait 2-col, landscape 2-col.
+
+Usage:
+  lyrics2pdf.py song.org                    # <title>.pdf next to it
+  lyrics2pdf.py song.org ~/Hämtningar/      # <title>.pdf in that dir
+  lyrics2pdf.py song.org -o /some/dir       # same, via -o
+  lyrics2pdf.py song.org -o /tmp/x.pdf       # exact output path
+
+Requires: lualatex with fontspec.
+"""
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SIZES = [60, 54, 48, 44, 40, 36, 32, 30, 28, 26, 24, 22, 20, 18, 16, 14, 12]
+MODES = [("portrait", 1), ("landscape", 1), ("portrait", 2), ("landscape", 2)]
+SECTION_RE = re.compile(r"^\[(.+)\]$")
+HEADLINE_RE = re.compile(r"^(\*+)\s+(.*)$")
+
+# First candidate that loads cleanly wins.
+FONTS = [
+    "Latin Modern Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "Source Code Pro",
+    "JetBrains Mono",
+    "Fira Code",
+    "Fira Mono",
+]
+
+
+def extract_title(text):
+    for ln in text.splitlines():
+        m = re.match(r"^\s*#\+title:\s*(.*)", ln, re.IGNORECASE)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def is_comment_headline(ln):
+    return re.match(r"^(\*+)\s+COMMENT(\s|$)", ln) is not None
+
+
+def extract_stanzas(text):
+    """Return list of stanzas, each a list of lines. Skips keywords,
+    comments, headlines and property drawers. Blank lines separate
+    stanzas. COMMENT subtrees and everything under them are dropped."""
+    lines, out, drawer = text.splitlines(), [], False
+    skip_until = None  # headline depth of the COMMENT subtree, or None
+    for ln in lines:
+        s = ln.strip()
+        if s.upper().startswith(":PROPERTIES:"):
+            drawer = True
+            continue
+        if drawer:
+            if s.upper() == ":END:":
+                drawer = False
+            continue
+
+        m = HEADLINE_RE.match(ln)
+        if m:
+            depth = len(m.group(1))
+            if skip_until is not None:
+                if depth <= skip_until:
+                    skip_until = None  # subtree ended
+                else:
+                    continue  # still inside COMMENT subtree
+            if skip_until is None and is_comment_headline(ln):
+                skip_until = depth
+            # headlines are structure, never exported as lyric text
+            continue
+
+        if skip_until is not None:
+            continue
+
+        if s.startswith("#"):
+            continue
+        out.append(ln)
+    while out and not out[0].strip():
+        out.pop(0)
+    while out and not out[-1].strip():
+        out.pop()
+    stanzas, cur = [], []
+    for ln in out:
+        if ln.strip():
+            cur.append(ln.strip())
+        elif cur:
+            stanzas.append(cur)
+            cur = []
+    if cur:
+        stanzas.append(cur)
+    return stanzas
+
+
+def group_sections(stanzas):
+    """Group stanzas into sections. A stanza starting with a [Marker]
+    line opens a new section; everything after it until the next
+    marker belongs to that section."""
+    sections, cur = [], None
+    for stanza in stanzas:
+        if SECTION_RE.match(stanza[0]) or cur is None:
+            if cur is not None:
+                sections.append(cur)
+            cur = [stanza]
+        else:
+            cur.append(stanza)
+    if cur is not None:
+        sections.append(cur)
+    return sections
+
+
+def tex_escape(s):
+    return re.sub(r"([\\&%$#_{}~^])", r"\\\1", s)
+
+
+def line_tex(line):
+    """One source line. Section markers [Chorus] are grayed out."""
+    m = SECTION_RE.match(line)
+    if m:
+        return r"\mbox{\color{fade}[%s]}" % tex_escape(m.group(1))
+    return r"\mbox{%s}" % tex_escape(line)
+
+
+def stanza_tex(stanza):
+    """One stanza as a centered block."""
+    body = " \\\\\n".join(line_tex(l) for l in stanza)
+    return "\\begin{center}\n" + body + "\n\\end{center}\n"
+
+
+def section_tex(section):
+    """A whole section as one unbreakable \\vbox. multicols moves it
+    to the next column whole instead of splitting it, even across the
+    blank-line stanza breaks inside the section."""
+    inner = "\n\\vskip 0.8em\n".join(stanza_tex(s) for s in section)
+    return "{\\vbox{\\hsize=\\columnwidth\n" + inner + "\n}}\n"
+
+
+def build_doc(title, sections, size, orientation, columns, font):
+    geo_opt = ("a4paper,landscape," if orientation == "landscape"
+               else "a4paper,") + "margin=0.6cm"
+    tsize = int(size * 1.4)
+    parts = [
+        r"\documentclass[a4paper]{article}",
+        "\\usepackage[%s]{geometry}" % geo_opt,
+        r"\usepackage{fontspec}",
+        r"\usepackage{xcolor}",
+        r"\usepackage{multicol}",
+        r"\pagestyle{empty}",
+        r"\setlength{\parindent}{0pt}",
+        "\\setmainfont{%s}" % font,
+        r"\definecolor{fade}{gray}{0.55}",
+        r"\begin{document}",
+    ]
+    if title:
+        parts.append(
+            "\\begin{center}\\fontsize{%d}{%d}\\selectfont "
+            "\\mbox{%s}\\end{center}"
+            % (tsize, int(tsize * 1.15), tex_escape(title)))
+        parts.append(r"\vspace{1em}")
+    parts.append("\\fontsize{%d}{%d}\\selectfont" % (size, int(size * 1.15)))
+    content = "\n".join(section_tex(s) for s in sections)
+    if columns == 1:
+        parts.append(r"\vspace*{\fill}")
+        parts.append(content)
+        parts.append(r"\vspace*{\fill}")
+    else:
+        parts.append(r"\begin{multicols}{2}")
+        parts.append(content)
+        parts.append(r"\end{multicols}")
+    parts.append(r"\end{document}")
+    return "\n".join(parts) + "\n"
+
+
+def build_probe_doc(font):
+    """Tiny doc that succeeds iff the font exists and loads cleanly."""
+    return "\n".join([
+        r"\documentclass{article}",
+        r"\usepackage{fontspec}",
+        "\\setmainfont{%s}" % font,
+        r"\begin{document}Probe 123\end{document}",
+    ]) + "\n"
+
+
+def font_warnings(logtext):
+    """Real font substitution problems. xcolor's 'Model ... substituted'
+    info lines are normal noise and deliberately excluded."""
+    out = []
+    for l in logtext.splitlines():
+        ls = l.strip()
+        if "LaTeX Font Warning" in ls and "Font shape" in ls:
+            out.append(ls)
+        elif "fontspec Error" in ls or "cannot be found" in ls:
+            out.append(ls)
+    return out
+
+
+def compile_pdf(tex, workdir, name):
+    """Return (result, warnings). result is the page count, the string
+    'SUBSTITUTED' if the compile survived on a substituted font, or
+    None on any failure, including overfull h- or vboxes."""
+    (workdir / (name + ".tex")).write_text(tex)
+    r = subprocess.run(
+        ["lualatex", "-interaction=nonstopmode", "-halt-on-error",
+         name + ".tex"],
+        cwd=workdir, capture_output=True, text=True)
+    log = workdir / (name + ".log")
+    if r.returncode != 0 or not log.exists():
+        return None, []
+    logtext = log.read_text(errors="replace")
+    warns = font_warnings(logtext)
+    if ("Overfull \\hbox" in logtext
+            or "Overfull \\vbox" in logtext):
+        return None, warns
+    if warns:
+        return "SUBSTITUTED", warns
+    m = re.search(r"Output written on .*? \((\d+) pages?",
+                 r.stdout + r.stderr)
+    if not m:
+        return None, warns
+    return int(m.group(1)), warns
+
+
+def resolve_dst(src, out_arg, title):
+    """Map an output argument to the final pdf path. The default and
+    directory forms name the file after the #+title:."""
+    base = re.sub(r"[/\x00]", "-", title) if title else src.stem
+    base = base.strip()
+    if not out_arg:
+        return src.parent / (base + ".pdf")
+    out = Path(out_arg).expanduser()
+    if str(out_arg).endswith("/") or out.suffix.lower() != ".pdf":
+        return out / (base + ".pdf")
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Export an org lyrics file to a one-page A4 PDF.")
+    ap.add_argument("input", help="org file to export")
+    ap.add_argument(
+        "output", nargs="?", default=None,
+        help="output dir or file (default: next to input, named by title)")
+    ap.add_argument(
+        "-o", "--output", dest="output_opt", default=None,
+        help="same as the positional output argument")
+    ap.add_argument(
+        "-f", "--font", dest="font", default=None,
+        help="font family to use (default: auto-detect first available)")
+    args = ap.parse_args()
+
+    src = Path(args.input).expanduser().resolve()
+    if not src.is_file():
+        sys.exit("Input not found: %s" % src)
+
+    raw = src.read_text()
+    title = extract_title(raw)
+    stanzas = extract_stanzas(raw)
+    if not stanzas:
+        sys.exit("No lyric content found.")
+    sections = group_sections(stanzas)
+
+    out_arg = args.output_opt or args.output
+    dst = resolve_dst(src, out_arg, title)
+    if not dst.is_absolute():
+        dst = Path.cwd() / dst
+    dst = dst.resolve()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+
+        candidates = [args.font] if args.font else FONTS
+        chosen = None
+        last_warns = []
+        for cand in candidates:
+            res, warns = compile_pdf(build_probe_doc(cand), tmp, "probe")
+            if isinstance(res, int):
+                chosen = cand
+                break
+            last_warns = warns
+        if chosen is None:
+            sys.exit(
+                "No usable monospace font found.\nTried: %s\n"
+                "Last failure log lines:\n  %s\n"
+                "List installed fonts with: fc-list : family"
+                % (", ".join(candidates), "\n  ".join(last_warns or ["?"])))
+        print("Font: %s" % chosen)
+
+        for size in SIZES:
+            for orientation, columns in MODES:
+                doc = build_doc(title, sections, size, orientation,
+                                columns, chosen)
+                pages, warns = compile_pdf(doc, tmp, "lyrics")
+                if pages == "SUBSTITUTED":
+                    sys.exit("Font substitution happened mid-run:\n  %s"
+                             % "\n  ".join(warns or ["?"]))
+                if pages == 1:
+                    shutil.move(str(tmp / "lyrics.pdf"), str(dst))
+                    print("%s -> %s (%dpt title %dpt, %s, %d column%s)"
+                          % (src.name, dst, size,
+                             int(size * 1.4) if title else 0,
+                             orientation, columns,
+                             "" if columns == 1 else "s"))
+                    return
+    sys.exit("Could not fit on one page with intact lines "
+             "even at 12pt landscape 2-col.")
+
+
+if __name__ == "__main__":
+    main()

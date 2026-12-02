@@ -1,0 +1,13 @@
+#!/usr/bin/env fish
+# Toggle between MateView-only and TV-only on himla.
+set monitor DP-2
+set tv HDMI-1
+set statefile /run/user/(id -u)/tv-only
+
+if test -e $statefile
+    gdctl set -L -p -M $monitor -m 3440x1440@99.982 -c bt2100
+    rm $statefile
+else
+    gdctl set -L -p -M $tv -m 1920x1080@60.000
+    touch $statefile
+end

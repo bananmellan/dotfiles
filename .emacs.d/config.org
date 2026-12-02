@@ -56,6 +56,9 @@
 
 ;; Enable recursive minibuffers
 (setq enable-recursive-minibuffers t)
+
+(add-to-list 'exec-path (expand-file-name "~/.venv/bin"))
+(setenv "PATH" (concat (expand-file-name "~/.venv/bin") ":" (getenv "PATH")))
 #+end_src
 * Built-in modes
 #+begin_src emacs-lisp
@@ -1683,6 +1686,11 @@ körverk syns som meddelande i ekorutan."
 
 ;; Help clangd to find stuff
 (setenv "CPATH" "/usr/lib/arm-none-eabi/include/")
+
+(use-package env
+  :custom (env-exec-path '("~/bin" "/usr/local/bin"))
+  ;; or simply:
+  )
 #+end_src
 ** Try
 #+begin_src emacs-lisp

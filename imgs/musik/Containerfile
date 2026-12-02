@@ -1,0 +1,90 @@
+ARG UBUNTU_RELEASE=${UBUNTU_RELEASE:-26.04@sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49}
+
+FROM docker.io/ubuntu:${UBUNTU_RELEASE} as base
+
+ARG USER
+ARG HOME
+
+ENV VST_PATH=/usr/lib/vst:$HOME/.vst
+ENV VST3_PATH=/usr/lib/vst3:$HOME/.vst3
+ENV CLAP_PATH=/usr/lib/clap:$HOME/.clap
+ENV LV2_PATH=/usr/lib/lv2:$HOME/.lv2
+
+COPY /lib /usr/lib
+
+COPY /build /build
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN userdel ubuntu
+RUN useradd -m -d ${HOME} ${USER}
+
+# Enable 32-bit packages
+RUN dpkg --add-architecture i386
+
+# Enable source packages
+RUN set -eux; \
+  for f in /etc/apt/sources.list.d/*.sources; do \
+    [ -f "$f" ] || continue; \
+    sed -ri 's/^(Types:\s*)(.*\bdeb\b.*)$/\1\2 deb-src/; t; s/^(Types:\s*)deb\b(.*)$/\1deb deb-src\2/' "$f"; \
+    done
+
+# Update package lists
+RUN apt-get update
+
+# Install important packages
+RUN grep -v '^\s*#' /build/pkgs | \
+    xargs -r apt-get install --no-install-recommends -y
+
+# Give sudo rights
+RUN gpasswd -a ${USER} sudo
+RUN sh -c 'tmp=$(mktemp) && cp -a /etc/sudoers "$tmp" && sed -i -E "s|^%sudo[[:space:]]+ALL=\(ALL:ALL\)[[:space:]]+ALL$|%sudo   ALL=(ALL:ALL) NOPASSWD: ALL|" "$tmp" && visudo -cf "$tmp" && install -o root -g root -m 0440 "$tmp" /etc/sudoers; r=$?; rm -f "$tmp"; exit "$r"'
+
+# Configure locales
+RUN sed -i 's/^# *\(sv_SE.UTF-8 UTF-8\)$/\1/' /etc/locale.gen
+RUN sed -i 's/^# *\(en_US.UTF-8 UTF-8\)$/\1/' /etc/locale.gen
+RUN locale-gen && update-locale LANG=en_US.UTF-8
+
+# Build and install audio programs
+RUN --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+    /build/install-zyn-fusion.sh
+RUN --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+    /build/install-carla.sh
+RUN --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+    /build/install-uhe.sh
+
+# Install ccache for faster Wine rebuilds
+RUN apt-get install -y --no-install-recommends ccache
+
+# Build and install wine v9.21 for yabridge
+RUN --mount=type=cache,target=/root/.cache/ccache,id=ccache \
+    --mount=type=tmpfs,tmpfs-size=8G,destination=/tmp \
+    SOURCE_DIR=/build/wine-sources \
+    JOBS="$(nproc)" \
+    CC="ccache gcc" \
+    CXX="ccache g++" \
+    /build/install-wine.sh
+ENV PATH="/opt/wine-9.21/bin:${PATH}"
+ENV WINELOADER="/opt/wine-9.21/bin/wine"
+
+# Install audio plugins
+COPY --chown=${USER}:${USER} /vst  ${HOME}/.vst
+COPY --chown=${USER}:${USER} /vst3 ${HOME}/.vst3
+COPY --chown=${USER}:${USER} /clap ${HOME}/.clap
+COPY --chown=${USER}:${USER} /lv2 ${HOME}/.lv2
+
+COPY --chmod=755 /plugins /app/extensions/Plugins
+
+COPY --chmod=755 /init.sh /init.sh
+CMD /init.sh
+
+FROM base as bitwig
+RUN apt-get update
+RUN apt-get install -y /build/bitwig-studio*.deb
+
+FROM base as ardour
+RUN --mount=type=tmpfs,tmpfs-size=4G,destination=/temp-build \
+    /build/install-ardour.sh
+
+FROM base as mixbus
+RUN cd /; tar xvf /build/Mixbus-*.tar.bz2
