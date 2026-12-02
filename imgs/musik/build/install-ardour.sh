@@ -13,6 +13,6 @@ cd Ardour-*/
 
 chown root:root -R .
 
-./waf configure
+CC="${CC:-gcc}" CXX="${CXX:-g++}" ./waf configure
 ./waf
 ./waf install
