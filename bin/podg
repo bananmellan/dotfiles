@@ -9,6 +9,7 @@ Features:
 - Volume mapping support via PODG_VOLUMES environment variable
 - Mapdirs support via PODG_MAPDIRS environment variable
 - Common configurations via flags (--audio)
+- If the --name container is already running, exec the command into it instead of starting a new container
 - Force rebuild with --rebuild flag (runs podman build again, keeping the cache)
 - Full no-cache rebuild with PODG_BUILD_NO_CACHE=1 (rebuilds everything from scratch)
 """
@@ -133,6 +134,19 @@ def image_exists(image: str) -> bool:
             timeout=10
         )
         return result.returncode == 0
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+        return False
+
+
+def container_is_running(name: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["podman", "inspect", "-f", "{{.State.Running}}", name],
+            capture_output=True,
+            text=True,
+            timeout=10
+        )
+        return result.returncode == 0 and result.stdout.strip() == "true"
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
         return False
 
@@ -393,6 +407,26 @@ def main():
         if not ensure_image(image, context, force_rebuild):
             print(f"Error: Failed to ensure image {image} exists", file=sys.stderr)
             sys.exit(1)
+
+    # If the named container is already running, exec the command into it
+    # instead of starting a new container (e.g. `bitwig bash`)
+    container_name = None
+    for j, arg in enumerate(args):
+        if arg == "--name" and j + 1 < len(args):
+            container_name = args[j + 1]
+        elif arg.startswith("--name="):
+            container_name = arg.split("=", 1)[1]
+
+    if container_name and not force_rebuild and image in passthrough_args:
+        cmd_args = passthrough_args[passthrough_args.index(image) + 1:]
+        if cmd_args and container_is_running(container_name):
+            exec_args = ["podman", "exec"]
+            if os.path.basename(cmd_args[0]) in ("bash", "sh", "fish", "zsh", "ash", "dash"):
+                exec_args.append("-it")
+            exec_args.extend(["--user=1000", container_name] + cmd_args)
+            if verbose:
+                print(f"[verbose] Container {container_name} is running, exec'ing: {exec_args}", file=sys.stderr)
+            os.execvp(exec_args[0], exec_args)
 
     # Build podman args
     podman_args = [
