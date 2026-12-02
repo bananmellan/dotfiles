@@ -31,7 +31,11 @@ set -l old_debs $debs_dir/bitwig-studio-*.deb
 if test $do_update -eq 1; or not set -q old_debs[1]
     mkdir -p $debs_dir
     set -l page (curl -fsSL https://www.bitwig.com/download/)
-    set -l version (string match -rg 'downloads\.bitwig\.com/stable/([0-9][0-9.]*[0-9])/' $page | head -n 1)
+    set -l version (string match -rg 'downloads\.bitwig\.com/stable/([0-9][0-9.]*[0-9])/' $page | sort -V | tail -n 1)
+    if test -z "$version"
+        set -l archive (curl -fsSL https://www.bitwig.com/previous_releases/)
+        set version (string match -rg '<th[^>]*>\s*([0-9][0-9.]*[0-9])\s*</th>' $archive | head -n 1)
+    end
     if test -z "$version"
         echo "error: could not determine the latest Bitwig version" >&2
         exit 1
