@@ -20,10 +20,15 @@ for arg in $argv
     end
 end
 
+set -l run_cmd "exec pw-jack /opt/Mixbus-*/bin/mixbus12"
+for arg in $remaining_args
+    set run_cmd "$run_cmd "(string escape -- $arg)
+end
+
 podg \
     --audio \
     --name mixbus \
     --rm \
     $extra_flags \
     localhost/musik:mixbus \
-    bash -c "exec pw-jack /opt/Mixbus-*/bin/mixbus12 (string join ' ' $remaining_args)"
+    bash -c $run_cmd
