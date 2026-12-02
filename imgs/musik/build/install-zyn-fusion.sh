@@ -13,7 +13,7 @@ chown root:root -R .
 make -f Makefile.linux.mk install_deps
 
 # Build
-PARALLEL=1 make MODE=release -f Makefile.linux.mk all
+PARALLEL=1 make MODE=release -f Makefile.linux.mk all CC="${CC:-gcc}" CXX="${CXX:-g++}"
 
 # Install
 cd build/zyn-fusion-linux-64bit-3.0.7-release

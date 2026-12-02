@@ -25,5 +25,5 @@ apt-get install -y \
         libfluidsynth-dev
 
 make features
-make -j"$(nproc)"
+make -j"$(nproc)" CC="${CC:-gcc}" CXX="${CXX:-g++}"
 make install PREFIX=/usr LIBDIR=/usr/lib SKIP_STRIPPING=true NOOPT=true

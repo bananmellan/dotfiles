@@ -1,6 +1,8 @@
 #!/bin/bash
 set -eux
 
+# The wine build wipes /var/lib/apt/lists, so refresh indexes (incl. deb-src) first
+apt-get update
 apt-get build-dep -y ardour
 apt-get install -y libjpeg-dev
 
@@ -13,6 +15,6 @@ cd Ardour-*/
 
 chown root:root -R .
 
-./waf configure
+CC="${CC:-gcc}" CXX="${CXX:-g++}" ./waf configure
 ./waf
 ./waf install
