@@ -27,7 +27,7 @@ podg \
     $extra_flags \
     localhost/musik:bitwig \
     (if test -n "$remaining_args"
-        printf fish
+        printf '%s\n' $remaining_args
     else
         printf bitwig-studio
     end)
