@@ -84,7 +84,9 @@ CMD /init.sh
 
 FROM base as bitwig
 RUN apt-get update
-RUN apt-get install -y /build/bitwig-studio*.deb
+# The deb is copied here (not in base) so a new deb only re-runs this stage
+COPY /debs/bitwig-studio*.deb /tmp/
+RUN apt-get install -y /tmp/bitwig-studio*.deb
 
 FROM base as ardour
 RUN --mount=type=cache,target=/root/.cache/ccache,id=ccache \
