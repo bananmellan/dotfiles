@@ -12,12 +12,48 @@ set -x PODG_MAPDIRS "Hämtningar,Dokument,Musik/Exporterat"
 # Extract podg flags from arguments
 set -l extra_flags
 set -l remaining_args
+set -l do_update 0
 for arg in $argv
     if string match -q -- $arg --rebuild --verbose --audio
         set -a extra_flags $arg
+    else if test "$arg" = --update
+        set do_update 1
     else
         set -a remaining_args $arg
     end
+end
+
+# On --update (or when no deb is present yet), fetch the latest stable
+# deb into the build context and rebuild the image. The deb lives outside
+# build/ so that base-stage layers stay cached when only the deb changes.
+set -l debs_dir $HEM/imgs/musik/debs
+set -l old_debs $debs_dir/bitwig-studio-*.deb
+if test $do_update -eq 1; or not set -q old_debs[1]
+    mkdir -p $debs_dir
+    set -l page (curl -fsSL https://www.bitwig.com/download/)
+    set -l version (string match -rg 'downloads\.bitwig\.com/stable/([0-9][0-9.]*[0-9])/' $page | sort -V | tail -n 1)
+    if test -z "$version"
+        set -l archive (curl -fsSL https://www.bitwig.com/previous_releases/)
+        set version (string match -rg '<th[^>]*>\s*([0-9][0-9.]*[0-9])\s*</th>' $archive | head -n 1)
+    end
+    if test -z "$version"
+        echo "error: could not determine the latest Bitwig version" >&2
+        exit 1
+    end
+    set -l deb_path $debs_dir/bitwig-studio-$version.deb
+    if contains -- $deb_path $old_debs
+        echo "Bitwig $version is already the latest, rebuilding image"
+    else
+        echo "Downloading Bitwig Studio $version"
+        curl -fSL -o "$deb_path.part" "https://downloads.bitwig.com/stable/$version/bitwig-studio-$version.deb"
+        mv "$deb_path.part" "$deb_path"
+        for old in $old_debs
+            if test "$old" != "$deb_path"
+                rm -f "$old"
+            end
+        end
+    end
+    set -a extra_flags --rebuild
 end
 
 podg \
@@ -27,7 +63,7 @@ podg \
     $extra_flags \
     localhost/musik:bitwig \
     (if test -n "$remaining_args"
-        printf fish
+        printf '%s\n' $remaining_args
     else
         printf bitwig-studio
     end)

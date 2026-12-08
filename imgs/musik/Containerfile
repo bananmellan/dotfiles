@@ -45,16 +45,20 @@ RUN sed -i 's/^# *\(sv_SE.UTF-8 UTF-8\)$/\1/' /etc/locale.gen
 RUN sed -i 's/^# *\(en_US.UTF-8 UTF-8\)$/\1/' /etc/locale.gen
 RUN locale-gen && update-locale LANG=en_US.UTF-8
 
+# Install ccache for faster rebuilds of the source-based builds
+RUN apt-get install -y --no-install-recommends ccache
+
 # Build and install audio programs
-RUN --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+RUN --mount=type=cache,target=/root/.cache/ccache,id=ccache \
+    --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+    CC="ccache gcc" CXX="ccache g++" \
     /build/install-zyn-fusion.sh
-RUN --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+RUN --mount=type=cache,target=/root/.cache/ccache,id=ccache \
+    --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
+    CC="ccache gcc" CXX="ccache g++" \
     /build/install-carla.sh
 RUN --mount=type=tmpfs,tmpfs-size=1G,destination=/temp-build \
     /build/install-uhe.sh
-
-# Install ccache for faster Wine rebuilds
-RUN apt-get install -y --no-install-recommends ccache
 
 # Build and install wine v9.21 for yabridge
 RUN --mount=type=cache,target=/root/.cache/ccache,id=ccache \
@@ -80,10 +84,14 @@ CMD /init.sh
 
 FROM base as bitwig
 RUN apt-get update
-RUN apt-get install -y /build/bitwig-studio*.deb
+# The deb is copied here (not in base) so a new deb only re-runs this stage
+COPY /debs/bitwig-studio*.deb /tmp/
+RUN apt-get install -y /tmp/bitwig-studio*.deb
 
 FROM base as ardour
-RUN --mount=type=tmpfs,tmpfs-size=4G,destination=/temp-build \
+RUN --mount=type=cache,target=/root/.cache/ccache,id=ccache \
+    --mount=type=tmpfs,tmpfs-size=4G,destination=/temp-build \
+    CC="ccache gcc" CXX="ccache g++" \
     /build/install-ardour.sh
 
 FROM base as mixbus

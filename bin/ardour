@@ -27,7 +27,7 @@ podg \
     $extra_flags \
     localhost/musik:ardour \
     (if test -n "$remaining_args"
-        printf -- %remaining_args
+        printf '%s\n' $remaining_args
     else
         printf ardour9
     end)
